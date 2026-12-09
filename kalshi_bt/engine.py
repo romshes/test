@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 
 from .fees import trade_fee
-from .strategies import Strategy
+from .strategies import Strategy, decision_time
 
 DAY = 86400
 
@@ -228,7 +228,9 @@ def calibration(markets: list[dict], candles: dict[str, pd.DataFrame], hours_bef
         df = candles.get(m["ticker"])
         if df is None:
             continue
-        t = m["close_ts"] - int(hours_before * 3600)
+        t = decision_time(m, hours_before)
+        if t is None:
+            continue
         idx = int(np.searchsorted(df["ts"].to_numpy(), t, side="right")) - 1
         if idx < 0 or t - int(df["ts"].iat[idx]) > 6 * 3600:
             continue

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import os
 import sys
 from datetime import datetime, timezone
@@ -80,6 +81,11 @@ def parse_market(m: dict) -> dict | None:
     close_ts = to_ts(m.get("close_time")) or to_ts(m.get("expiration_time"))
     if not open_ts or not close_ts or close_ts <= open_ts:
         return None
+    # The scheduled end, known in advance. close_time is the *actual* close, which for
+    # markets that can close early (an event happening, a game ending) is only known
+    # after the fact, so strategies time their entries off this instead.
+    sched = (to_ts(m.get("expected_expiration_time")) or to_ts(m.get("latest_expiration_time"))
+             or close_ts)
     return {
         "ticker": m["ticker"],
         "event_ticker": m.get("event_ticker", ""),
@@ -88,6 +94,7 @@ def parse_market(m: dict) -> dict | None:
         "subtitle": (m.get("yes_sub_title") or m.get("subtitle") or "").strip(),
         "open_ts": open_ts,
         "close_ts": close_ts,
+        "sched_close_ts": max(sched, open_ts + 1),
         "result": result,
         "volume": market_volume(m),
     }
@@ -121,12 +128,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-markets", type=int, default=1500, help="most-traded markets to keep")
     ap.add_argument("--min-volume", type=float, default=2000, help="minimum lifetime contracts traded")
     ap.add_argument("--series", type=int, default=250, help="most-traded series to scan")
-    ap.add_argument("--pages", type=int, default=2, help="pages of 500 settled markets per series and source")
+    ap.add_argument("--pages", type=int, default=1, help="pages of 1,000 settled markets per series and source")
     ap.add_argument("--skip-frequency", default="fifteen_min,hourly",
                     help="series frequencies to skip (too short for hourly candles)")
     ap.add_argument("--max-days", type=float, default=60, help="only fetch the last N days of each market")
     ap.add_argument("--per-series", type=int, default=15, help="cap markets per series for diversity")
     ap.add_argument("--out", default=DATA_DIR)
+    ap.add_argument("--rescan", action="store_true", help="ignore a saved market scan")
     args = ap.parse_args(argv)
 
     os.makedirs(args.out, exist_ok=True)
@@ -139,6 +147,17 @@ def main(argv: list[str] | None = None) -> int:
     # scan of /markets only covers the last few hours. Instead pick the most-traded
     # series and pull settled markets from each, which spreads the sample across
     # categories and months.
+    scan_path = os.path.join(args.out, "scan.json")
+    if os.path.exists(scan_path) and not args.rescan:
+        with open(scan_path, encoding="utf-8") as sf:
+            markets = json.load(sf)
+        print(f"reusing scan with {len(markets)} markets (pass --rescan to redo)", file=sys.stderr)
+    else:
+        markets = scan(client, args, scan_path)
+    return fetch_candles(client, args, markets, cutoff)
+
+
+def scan(client: KalshiClient, args, scan_path: str) -> list[dict]:
     skip_freq = set(args.skip_frequency.split(",")) if args.skip_frequency else set()
     all_series = [s for s in client.series_list() if s.get("frequency") not in skip_freq]
     all_series.sort(key=lambda s: -(num(s.get("volume_fp")) or num(s.get("volume")) or 0.0))
@@ -149,8 +168,8 @@ def main(argv: list[str] | None = None) -> int:
     by_series: dict[str, list[dict]] = {}
     for i, sr in enumerate(chosen, 1):
         st = sr["ticker"]
-        for source, it in (("live", client.settled_markets(max_pages=args.pages, series_ticker=st, limit=500)),
-                           ("historical", client.historical_markets(max_pages=args.pages, series_ticker=st, limit=500))):
+        for source, it in (("live", client.settled_markets(max_pages=args.pages, series_ticker=st)),
+                           ("historical", client.historical_markets(max_pages=args.pages, series_ticker=st))):
             for raw in it:
                 m = parse_market(raw)
                 if not m or m["volume"] < args.min_volume or m["ticker"] in seen:
@@ -167,14 +186,38 @@ def main(argv: list[str] | None = None) -> int:
     # Diversify: cap per series (most traded first), then keep the most traded overall.
     pool = [m for ms in by_series.values() for m in sorted(ms, key=lambda x: -x["volume"])[: args.per_series]]
     markets = sorted(pool, key=lambda x: -x["volume"])[: args.max_markets]
+    with open(scan_path, "w", encoding="utf-8") as sf:
+        json.dump(markets, sf)
     print(f"selected {len(markets)} markets across {len({m['series_ticker'] for m in markets})} series",
           file=sys.stderr)
+
+    return markets
+
+
+def fetch_candles(client: KalshiClient, args, markets: list[dict], cutoff) -> int:
+    # Raw candles are cached line by line so an interrupted run can resume.
+    cache_path = os.path.join(args.out, "candle_cache.jsonl")
+    cache: dict[str, list] = {}
+    if os.path.exists(cache_path):
+        with open(cache_path, encoding="utf-8") as cf:
+            for line in cf:
+                try:
+                    rec = json.loads(line)
+                    cache[rec["ticker"]] = rec["candles"]
+                except (ValueError, KeyError):
+                    continue
+        print(f"resuming with {len(cache)} cached markets", file=sys.stderr)
 
     candle_rows: list[dict] = []
     for i, m in enumerate(markets, 1):
         start = max(m["open_ts"], m["close_ts"] - int(args.max_days * 86400))
-        raw = client.candlesticks(m["series_ticker"], m["ticker"], start, m["close_ts"],
-                                  period=60, historical=m["source"] == "historical")
+        if m["ticker"] in cache:
+            raw = cache[m["ticker"]]
+        else:
+            raw = client.candlesticks(m["series_ticker"], m["ticker"], start, m["close_ts"],
+                                      period=60, historical=m["source"] == "historical")
+            with open(cache_path, "a", encoding="utf-8") as cf:
+                cf.write(json.dumps({"ticker": m["ticker"], "candles": raw}) + "\n")
         rows = [r for r in (parse_candle(m["ticker"], c) for c in raw) if r]
         m["n_candles"] = len(rows)
         candle_rows.extend(rows)
@@ -183,7 +226,7 @@ def main(argv: list[str] | None = None) -> int:
 
     markets = [m for m in markets if m.get("n_candles", 0) >= 3]
     mfields = ["ticker", "event_ticker", "series_ticker", "series_title", "category", "title", "subtitle",
-               "open_ts", "close_ts", "result", "volume", "source", "n_candles", "frequency",
+               "open_ts", "close_ts", "sched_close_ts", "result", "volume", "source", "n_candles", "frequency",
                "fee_type", "fee_multiplier"]
     with open(os.path.join(args.out, "markets.csv"), "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=mfields, extrasaction="ignore")
@@ -198,7 +241,6 @@ def main(argv: list[str] | None = None) -> int:
     meta = {"fetched_at": datetime.now(timezone.utc).isoformat(), "cutoff": cutoff,
             "markets": len(markets), "candles": sum(1 for r in candle_rows if r["ticker"] in keep)}
     with open(os.path.join(args.out, "fetch_meta.json"), "w") as f:
-        import json
         json.dump(meta, f, indent=2)
     print(f"wrote {meta['markets']} markets and {meta['candles']} candles to {args.out}", file=sys.stderr)
     return 0

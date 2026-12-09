@@ -128,7 +128,9 @@ def run(markets, candles, stake: float, oos_frac: float, max_log: int = 25_000) 
         "assumptions": [
             "Hourly candles from Kalshi's public API; decisions use only data up to the candle being acted on.",
             "Taker orders fill at that candle's closing best bid/ask with no further slippage or size limit.",
-            f"Fees follow Kalshi's general schedule: taker {TAKER_RATE} and maker {MAKER_RATE} × C × P × (1−P), rounded up to the cent. Settlement is free.",
+            f"Fees follow Kalshi's schedule: taker {TAKER_RATE} and maker {MAKER_RATE} × C × P × (1−P), rounded up to the cent, scaled by each series' fee multiplier (some sports series use 0.5). Series with fee type 'quadratic' charge no maker fee. Settlement is free.",
+            "Entry times are measured from each market's scheduled end, not its actual close, so markets that closed early (the event happened, the game ended) don't leak their outcome. A market that had already closed at the decision time is skipped.",
+            "15-minute and hourly series (mostly crypto and FX) are excluded: hourly candles are too coarse to trade them.",
             f"Each trade risks about ${stake:.0f}; P&L is summed on a ${10_000:,} reference bankroll, without compounding or capital limits.",
             "Markets with spreads wider than 10¢ at the decision time are skipped.",
             "The market-making fill model is optimistic (no queue, partial fills or hidden adverse selection) and should be read as an upper bound.",

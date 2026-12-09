@@ -43,6 +43,29 @@ def tradable(row, side: str, max_spread: float) -> bool:
     return 0.0 < p < 1.0
 
 
+def scheduled_close(market: dict) -> int:
+    """The market's scheduled end, which a trader knows in advance.
+
+    `close_ts` is when the market actually closed. Markets that close early
+    (an event happens, a game ends) only reveal that time afterwards, so
+    timing an entry off it would leak the outcome.
+    """
+    v = market.get("sched_close_ts")
+    try:
+        v = int(v)
+    except (TypeError, ValueError):
+        return int(market["close_ts"])
+    return v if v > 0 else int(market["close_ts"])
+
+
+def decision_time(market: dict, hours_before: float) -> int | None:
+    """`hours_before` the scheduled close, or None if the market wasn't open then."""
+    t = scheduled_close(market) - int(hours_before * HOUR)
+    if t <= int(market["open_ts"]) or t >= int(market["close_ts"]):
+        return None
+    return t
+
+
 def row_at_or_before(df: pd.DataFrame, ts: int):
     idx = int(np.searchsorted(df["ts"].to_numpy(), ts, side="right")) - 1
     return (idx, df.iloc[idx]) if idx >= 0 else (None, None)
@@ -80,8 +103,8 @@ class FavoriteAtHorizon(Strategy):
     """
 
     def run(self, market, df):
-        t = market["close_ts"] - int(self.params["hours_before"] * HOUR)
-        if t <= market["open_ts"]:
+        t = decision_time(market, self.params["hours_before"])
+        if t is None:
             return []
         _, row = row_at_or_before(df, t)
         if row is None or t - int(row["ts"]) > 6 * HOUR:
@@ -98,7 +121,9 @@ class LongshotBuyer(Strategy):
     """Buy cheap YES contracts (the opposite of the FLB trade), as a control."""
 
     def run(self, market, df):
-        t = market["close_ts"] - int(self.params["hours_before"] * HOUR)
+        t = decision_time(market, self.params["hours_before"])
+        if t is None:
+            return []
         _, row = row_at_or_before(df, t)
         if row is None or t - int(row["ts"]) > 6 * HOUR:
             return []
@@ -112,7 +137,9 @@ class AlwaysYes(Strategy):
     """Baseline: buy YES at a fixed horizon in every market, whatever the price."""
 
     def run(self, market, df):
-        t = market["close_ts"] - int(self.params["hours_before"] * HOUR)
+        t = decision_time(market, self.params["hours_before"])
+        if t is None:
+            return []
         _, row = row_at_or_before(df, t)
         if row is None or t - int(row["ts"]) > 6 * HOUR or not tradable(row, "yes", self.max_spread):
             return []
@@ -141,7 +168,7 @@ class _PathStrategy(Strategy):
         trades, pos = [], None
         hold = int(self.params.get("hold_hours", 24) * HOUR)
         cooldown_until = 0
-        stop_ts = market["close_ts"] - int(self.params.get("stop_hours_before_close", 1) * HOUR)
+        stop_ts = scheduled_close(market) - int(self.params.get("stop_hours_before_close", 1) * HOUR)
         ts_arr, bid_arr, ask_arr = a["ts"], a["bid"], a["ask"]
         for i in range(len(ts_arr)):
             ts = int(ts_arr[i])
@@ -238,7 +265,7 @@ class SpreadCapture(Strategy):
         ts_a, bid_a, ask_a = (df[c].to_numpy(dtype=float) for c in ("ts", "bid", "ask"))
         low_a, high_a, vol_a = (df[c].to_numpy(dtype=float) for c in ("low", "high", "volume"))
         n = len(df)
-        stop_ts = market["close_ts"] - int(self.params.get("stop_hours_before_close", 6) * HOUR)
+        stop_ts = scheduled_close(market) - int(self.params.get("stop_hours_before_close", 6) * HOUR)
         qh = int(self.params["quote_hours"])
         i = 0
         while i < n - 1:

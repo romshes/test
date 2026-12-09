@@ -10,6 +10,13 @@ from typing import Any, Iterator
 
 import requests
 
+def _f(v: Any) -> float | None:
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
 BASE_URL = "https://api.elections.kalshi.com/trade-api/v2"
 
 
@@ -19,16 +26,21 @@ class KalshiClient:
         self.min_interval = 1.0 / max_rps
         self.timeout = timeout
         self._last = 0.0
+        self._hold_until = 0.0
+        self.calls = 0
+        self.throttled = 0
         self.session = requests.Session()
         self.session.headers.update({"Accept": "application/json", "User-Agent": "kalshi-backtester/1.0"})
 
     # ------------------------------------------------------------------ core
-    def get(self, path: str, params: dict[str, Any] | None = None, retries: int = 5) -> dict:
+    def get(self, path: str, params: dict[str, Any] | None = None, retries: int = 12) -> dict:
+        """GET with self-pacing. Kalshi uses a token bucket (x-ratelimit-* headers);
+        when it runs low we wait for the reset instead of burning retries on 429s."""
         url = f"{self.base_url}/{path.lstrip('/')}"
         params = {k: v for k, v in (params or {}).items() if v is not None and v != ""}
         backoff = 1.0
         for attempt in range(retries):
-            wait = self.min_interval - (time.monotonic() - self._last)
+            wait = max(self.min_interval - (time.monotonic() - self._last), self._hold_until - time.monotonic())
             if wait > 0:
                 time.sleep(wait)
             self._last = time.monotonic()
@@ -38,18 +50,27 @@ class KalshiClient:
                 if attempt == retries - 1:
                     raise
                 time.sleep(backoff)
-                backoff *= 2
+                backoff = min(backoff * 2, 30)
                 continue
+            self._note_limits(r)
             if r.status_code == 429 or r.status_code >= 500:
-                retry_after = float(r.headers.get("Retry-After", backoff))
+                self.throttled += 1
+                retry_after = _f(r.headers.get("Retry-After")) or _f(r.headers.get("x-ratelimit-reset")) or 0
                 time.sleep(max(retry_after, backoff))
-                backoff *= 2
+                backoff = min(backoff * 2, 30)
                 continue
             if r.status_code == 404:
                 return {}
             r.raise_for_status()
+            self.calls += 1
             return r.json()
         raise RuntimeError(f"GET {url} failed after {retries} attempts")
+
+    def _note_limits(self, r) -> None:
+        remaining, cost = _f(r.headers.get("x-ratelimit-remaining")), _f(r.headers.get("x-ratelimit-cost"))
+        reset = _f(r.headers.get("x-ratelimit-reset"))
+        if remaining is not None and cost and reset and remaining < 2 * cost:
+            self._hold_until = time.monotonic() + reset
 
     def paginate(self, path: str, key: str, params: dict[str, Any] | None = None,
                  max_pages: int | None = None) -> Iterator[dict]:

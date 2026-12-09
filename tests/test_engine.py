@@ -31,3 +31,12 @@ def test_full_run_produces_dashboard_payload():
     assert {s["key"] for s in res["strategies"]} >= {"flb_fav", "momentum", "mm_spread"}
     assert len(res["dates"]) == len(res["strategies"][0]["equity"]["net"])
     assert res["calibration"]["24h"]
+
+
+def test_entries_use_scheduled_close_not_actual_close():
+    from kalshi_bt.strategies import decision_time
+    # Scheduled to end at hour 100 but closed early at hour 50 (the event happened).
+    m = {"open_ts": 0, "close_ts": 50 * 3600, "sched_close_ts": 100 * 3600}
+    assert decision_time(m, 72) == 28 * 3600   # still open then: trade
+    assert decision_time(m, 24) is None        # already closed: no trade
+    assert decision_time({"open_ts": 0, "close_ts": 50 * 3600}, 24) == 26 * 3600
