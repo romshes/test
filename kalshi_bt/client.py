@@ -72,12 +72,20 @@ class KalshiClient:
     def settled_markets(self, max_pages: int = 20, **filters) -> Iterator[dict]:
         """Recently settled markets (after the historical cutoff)."""
         params = {"status": "settled", "limit": 1000, "mve_filter": "exclude", **filters}
+        if any(k in filters for k in ("series_ticker", "event_ticker", "tickers")):
+            params.pop("mve_filter")  # the API rejects mve_filter combined with these
         yield from self.paginate("markets", "markets", params, max_pages)
 
     def historical_markets(self, max_pages: int = 20, **filters) -> Iterator[dict]:
         """Markets archived to the historical database (settled before the cutoff)."""
         params = {"limit": 1000, "mve_filter": "exclude", **filters}
+        if any(k in filters for k in ("series_ticker", "event_ticker", "tickers")):
+            params.pop("mve_filter")  # the API rejects mve_filter combined with these
         yield from self.paginate("historical/markets", "markets", params, max_pages)
+
+    def series_list(self) -> list[dict]:
+        """Every series with its category, frequency, fee type and lifetime volume."""
+        return self.get("series", {"include_volume": "true"}).get("series", []) or []
 
     def series(self, series_ticker: str) -> dict:
         return self.get(f"series/{series_ticker}").get("series", {}) or {}

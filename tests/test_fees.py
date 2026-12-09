@@ -11,3 +11,9 @@ def test_maker_fee_and_edges():
     assert trade_fee(0.50, 100, maker=True) == 0.44
     assert trade_fee(1.0, 100) == 0.0
     assert trade_fee(0.5, 0) == 0.0
+
+
+def test_series_fee_settings():
+    assert trade_fee(0.50, 100, multiplier=0.5) == 0.88          # 0.875 rounds up
+    assert trade_fee(0.50, 100, maker=True, maker_fees=False) == 0.0
+    assert trade_fee(0.50, 100, multiplier=0.0) == 0.0

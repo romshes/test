@@ -26,16 +26,29 @@ def prepare_candles(candles: pd.DataFrame) -> dict[str, pd.DataFrame]:
     return out
 
 
+def _fee_kwargs(market: dict) -> dict:
+    """Per-series fee settings; markets without them use the general schedule."""
+    try:
+        mult = float(market.get("fee_multiplier", 1.0))
+    except (TypeError, ValueError):
+        mult = 1.0
+    if mult != mult:  # NaN from a blank CSV cell
+        mult = 1.0
+    ftype = str(market.get("fee_type") or "quadratic_with_maker_fees")
+    return {"multiplier": mult, "maker_fees": ftype != "quadratic"}
+
+
 def finalize(spec: dict, market: dict, strat: Strategy, stake: float) -> dict | None:
     p = float(spec["entry_price"])
     if not 0 < p < 1:
         return None
     contracts = max(1, int(math.floor(stake / p)))
-    fee_in = trade_fee(p, contracts, spec.get("maker_entry", False))
+    fee_kw = _fee_kwargs(market)
+    fee_in = trade_fee(p, contracts, spec.get("maker_entry", False), **fee_kw)
     if spec.get("exit") == "sell":
         x = float(spec["exit_price"])
         exit_ts = int(spec["exit_ts"])
-        fee_out = trade_fee(x, contracts, spec.get("maker_exit", False))
+        fee_out = trade_fee(x, contracts, spec.get("maker_exit", False), **fee_kw)
         reason = spec.get("exit_reason", "sold")
     else:
         x = 1.0 if spec["side"] == market["result"] else 0.0

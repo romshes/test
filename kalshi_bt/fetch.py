@@ -1,7 +1,7 @@
 """Download settled Kalshi markets and their hourly candlesticks.
 
 Usage:
-    python -m kalshi_bt.fetch --max-markets 1500 --min-volume 5000
+    python -m kalshi_bt.fetch --max-markets 1500 --min-volume 2000 --series 250
 
 Writes data/markets.csv and data/candles.csv. Read-only; public endpoints only.
 """
@@ -120,9 +120,12 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--max-markets", type=int, default=1500, help="most-traded markets to keep")
     ap.add_argument("--min-volume", type=float, default=2000, help="minimum lifetime contracts traded")
-    ap.add_argument("--pages", type=int, default=25, help="pages of 1,000 markets per source to scan")
+    ap.add_argument("--series", type=int, default=250, help="most-traded series to scan")
+    ap.add_argument("--pages", type=int, default=2, help="pages of 500 settled markets per series and source")
+    ap.add_argument("--skip-frequency", default="fifteen_min,hourly",
+                    help="series frequencies to skip (too short for hourly candles)")
     ap.add_argument("--max-days", type=float, default=60, help="only fetch the last N days of each market")
-    ap.add_argument("--per-series", type=int, default=60, help="cap markets per series for diversity")
+    ap.add_argument("--per-series", type=int, default=15, help="cap markets per series for diversity")
     ap.add_argument("--out", default=DATA_DIR)
     args = ap.parse_args(argv)
 
@@ -132,35 +135,40 @@ def main(argv: list[str] | None = None) -> int:
     cutoff = client.historical_cutoff()
     print(f"historical cutoff: {cutoff}", file=sys.stderr)
 
-    seen: dict[str, dict] = {}
-    for source, it in (("live", client.settled_markets(max_pages=args.pages)),
-                       ("historical", client.historical_markets(max_pages=args.pages))):
-        n = 0
-        for raw in it:
-            m = parse_market(raw)
-            if not m or m["volume"] < args.min_volume or m["ticker"] in seen:
-                continue
-            m["source"] = source
-            seen[m["ticker"]] = m
-            n += 1
-        print(f"{source}: {n} qualifying markets", file=sys.stderr)
+    # Kalshi now settles thousands of 15-minute and hourly markets a day, so a plain
+    # scan of /markets only covers the last few hours. Instead pick the most-traded
+    # series and pull settled markets from each, which spreads the sample across
+    # categories and months.
+    skip_freq = set(args.skip_frequency.split(",")) if args.skip_frequency else set()
+    all_series = [s for s in client.series_list() if s.get("frequency") not in skip_freq]
+    all_series.sort(key=lambda s: -(num(s.get("volume_fp")) or num(s.get("volume")) or 0.0))
+    chosen = all_series[: args.series]
+    print(f"scanning {len(chosen)} most-traded series", file=sys.stderr)
 
-    # Diversify: cap per series, then keep the most traded.
+    seen: dict[str, dict] = {}
     by_series: dict[str, list[dict]] = {}
-    for m in sorted(seen.values(), key=lambda x: -x["volume"]):
-        by_series.setdefault(m["series_ticker"], []).append(m)
-    pool = [m for ms in by_series.values() for m in ms[: args.per_series]]
+    for i, sr in enumerate(chosen, 1):
+        st = sr["ticker"]
+        for source, it in (("live", client.settled_markets(max_pages=args.pages, series_ticker=st, limit=500)),
+                           ("historical", client.historical_markets(max_pages=args.pages, series_ticker=st, limit=500))):
+            for raw in it:
+                m = parse_market(raw)
+                if not m or m["volume"] < args.min_volume or m["ticker"] in seen:
+                    continue
+                m.update(source=source, series_ticker=st, category=sr.get("category") or "Other",
+                         series_title=sr.get("title") or st, frequency=sr.get("frequency") or "",
+                         fee_type=sr.get("fee_type") or "quadratic_with_maker_fees",
+                         fee_multiplier=num(sr.get("fee_multiplier")) if sr.get("fee_multiplier") is not None else 1.0)
+                seen[m["ticker"]] = m
+                by_series.setdefault(st, []).append(m)
+        if i % 25 == 0:
+            print(f"  series {i}/{len(chosen)} ({len(seen)} qualifying markets)", file=sys.stderr)
+
+    # Diversify: cap per series (most traded first), then keep the most traded overall.
+    pool = [m for ms in by_series.values() for m in sorted(ms, key=lambda x: -x["volume"])[: args.per_series]]
     markets = sorted(pool, key=lambda x: -x["volume"])[: args.max_markets]
     print(f"selected {len(markets)} markets across {len({m['series_ticker'] for m in markets})} series",
           file=sys.stderr)
-
-    # Series metadata (category) for breakdowns.
-    cats: dict[str, tuple[str, str]] = {}
-    for s in sorted({m["series_ticker"] for m in markets}):
-        info = client.series(s)
-        cats[s] = (info.get("category") or "Other", info.get("title") or s)
-    for m in markets:
-        m["category"], m["series_title"] = cats.get(m["series_ticker"], ("Other", m["series_ticker"]))
 
     candle_rows: list[dict] = []
     for i, m in enumerate(markets, 1):
@@ -175,7 +183,8 @@ def main(argv: list[str] | None = None) -> int:
 
     markets = [m for m in markets if m.get("n_candles", 0) >= 3]
     mfields = ["ticker", "event_ticker", "series_ticker", "series_title", "category", "title", "subtitle",
-               "open_ts", "close_ts", "result", "volume", "source", "n_candles"]
+               "open_ts", "close_ts", "result", "volume", "source", "n_candles", "frequency",
+               "fee_type", "fee_multiplier"]
     with open(os.path.join(args.out, "markets.csv"), "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=mfields, extrasaction="ignore")
         w.writeheader()
