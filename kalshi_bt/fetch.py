@@ -11,6 +11,7 @@ import argparse
 import csv
 import json
 import os
+import random
 import sys
 from datetime import datetime, timezone
 from typing import Any
@@ -125,16 +126,20 @@ def parse_candle(ticker: str, c: dict) -> dict | None:
 # -------------------------------------------------------------------- main
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--max-markets", type=int, default=1500, help="most-traded markets to keep")
-    ap.add_argument("--min-volume", type=float, default=2000, help="minimum lifetime contracts traded")
+    ap.add_argument("--max-markets", type=int, default=2000, help="markets to sample")
+    ap.add_argument("--min-volume", type=float, default=10000, help="minimum contracts traded per event")
+    ap.add_argument("--per-event", type=int, default=6, help="markets sampled at random per event")
+    ap.add_argument("--seed", type=int, default=7, help="sampling seed")
     ap.add_argument("--series", type=int, default=250, help="most-traded series to scan")
     ap.add_argument("--pages", type=int, default=1, help="pages of 1,000 settled markets per series and source")
     ap.add_argument("--skip-frequency", default="fifteen_min,hourly",
                     help="series frequencies to skip (too short for hourly candles)")
     ap.add_argument("--max-days", type=float, default=60, help="only fetch the last N days of each market")
-    ap.add_argument("--per-series", type=int, default=15, help="cap markets per series for diversity")
+    ap.add_argument("--per-series", type=int, default=12, help="approximate cap on markets per series")
     ap.add_argument("--out", default=DATA_DIR)
     ap.add_argument("--rescan", action="store_true", help="ignore a saved market scan")
+    ap.add_argument("--cached-only", action="store_true",
+                    help="skip markets whose candles aren't cached yet (e.g. when rate-limited)")
     args = ap.parse_args(argv)
 
     os.makedirs(args.out, exist_ok=True)
@@ -147,13 +152,14 @@ def main(argv: list[str] | None = None) -> int:
     # scan of /markets only covers the last few hours. Instead pick the most-traded
     # series and pull settled markets from each, which spreads the sample across
     # categories and months.
-    scan_path = os.path.join(args.out, "scan.json")
+    scan_path = os.path.join(args.out, "scan_pool.json")
     if os.path.exists(scan_path) and not args.rescan:
         with open(scan_path, encoding="utf-8") as sf:
-            markets = json.load(sf)
-        print(f"reusing scan with {len(markets)} markets (pass --rescan to redo)", file=sys.stderr)
+            pool = json.load(sf)
+        print(f"reusing scan of {len(pool)} markets (pass --rescan to redo)", file=sys.stderr)
     else:
-        markets = scan(client, args, scan_path)
+        pool = scan(client, args, scan_path)
+    markets = select(pool, args)
     return fetch_candles(client, args, markets, cutoff)
 
 
@@ -172,7 +178,9 @@ def scan(client: KalshiClient, args, scan_path: str) -> list[dict]:
                            ("historical", client.historical_markets(max_pages=args.pages, series_ticker=st))):
             for raw in it:
                 m = parse_market(raw)
-                if not m or m["volume"] < args.min_volume or m["ticker"] in seen:
+                # No per-market volume filter: lifetime volume depends on the outcome
+                # (winners and upsets attract trading), so filtering on it biases results.
+                if not m or m["ticker"] in seen:
                     continue
                 m.update(source=source, series_ticker=st, category=sr.get("category") or "Other",
                          series_title=sr.get("title") or st, frequency=sr.get("frequency") or "",
@@ -183,14 +191,51 @@ def scan(client: KalshiClient, args, scan_path: str) -> list[dict]:
         if i % 25 == 0:
             print(f"  series {i}/{len(chosen)} ({len(seen)} qualifying markets)", file=sys.stderr)
 
-    # Diversify: cap per series (most traded first), then keep the most traded overall.
-    pool = [m for ms in by_series.values() for m in sorted(ms, key=lambda x: -x["volume"])[: args.per_series]]
-    markets = sorted(pool, key=lambda x: -x["volume"])[: args.max_markets]
+    pool = [m for ms in by_series.values() for m in ms]
     with open(scan_path, "w", encoding="utf-8") as sf:
-        json.dump(markets, sf)
-    print(f"selected {len(markets)} markets across {len({m['series_ticker'] for m in markets})} series",
-          file=sys.stderr)
+        json.dump(pool, sf)
+    print(f"scanned {len(pool)} settled markets", file=sys.stderr)
+    return pool
 
+
+def select(pool: list[dict], args) -> list[dict]:
+    """Pick markets without looking at anything that depends on the outcome.
+
+    Whole events are sampled at random within each series (events must have
+    traded at least --min-volume contracts in total, so dead events drop out),
+    and within an event markets are sampled at random rather than by volume.
+    Picking the most-traded markets instead skews the sample towards winners
+    and upsets, because those are the markets people pile into.
+    """
+    rng = random.Random(args.seed)
+    events: dict[tuple[str, str], list[dict]] = {}
+    for m in pool:
+        events.setdefault((m["series_ticker"], m["event_ticker"]), []).append(m)
+    by_series: dict[str, list[list[dict]]] = {}
+    for (st, _), ms in sorted(events.items()):
+        if sum(x["volume"] for x in ms) >= args.min_volume:
+            ms = sorted(ms, key=lambda x: x["ticker"])
+            if len(ms) > args.per_event:
+                ms = rng.sample(ms, args.per_event)
+            by_series.setdefault(st, []).append(ms)
+    picked: list[list[dict]] = []
+    for st in sorted(by_series):
+        evs = by_series[st][:]
+        rng.shuffle(evs)
+        n = 0
+        for ms in evs:
+            if n >= args.per_series:
+                break
+            picked.append(ms)
+            n += len(ms)
+    rng.shuffle(picked)
+    markets: list[dict] = []
+    for ms in picked:
+        if len(markets) + len(ms) > args.max_markets:
+            continue
+        markets.extend(ms)
+    print(f"selected {len(markets)} markets in {len(picked)} events across "
+          f"{len({m['series_ticker'] for m in markets})} series", file=sys.stderr)
     return markets
 
 
@@ -213,6 +258,8 @@ def fetch_candles(client: KalshiClient, args, markets: list[dict], cutoff) -> in
         start = max(m["open_ts"], m["close_ts"] - int(args.max_days * 86400))
         if m["ticker"] in cache:
             raw = cache[m["ticker"]]
+        elif args.cached_only:
+            continue  # selection order is random, so the uncached rest are a random subset
         else:
             raw = client.candlesticks(m["series_ticker"], m["ticker"], start, m["close_ts"],
                                       period=60, historical=m["source"] == "historical")

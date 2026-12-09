@@ -134,7 +134,8 @@ def run(markets, candles, stake: float, oos_frac: float, max_log: int = 25_000) 
             f"Each trade risks about ${stake:.0f}; P&L is summed on a ${10_000:,} reference bankroll, without compounding or capital limits.",
             "Markets with spreads wider than 10¢ at the decision time are skipped.",
             "The market-making fill model is optimistic (no queue, partial fills or hidden adverse selection) and should be read as an upper bound.",
-            "Only settled YES/NO markets with enough volume are included, which favours liquid, popular markets (survivorship and selection bias).",
+            "Markets are a random sample of whole events (and of markets within each event) from Kalshi's most-traded series, not the most-traded markets: a market's own volume depends on its outcome, so picking by it fills the sample with winners and upsets.",
+            "Only settled YES/NO markets are included; the sample follows Kalshi's volume, so it is mostly sports.",
             f"The latest {int(oos_frac*100)}% of markets by close time are held out as out-of-sample; parameter sweeps pick the best in-sample cell.",
         ],
     }

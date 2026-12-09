@@ -33,7 +33,7 @@ class KalshiClient:
         self.session.headers.update({"Accept": "application/json", "User-Agent": "kalshi-backtester/1.0"})
 
     # ------------------------------------------------------------------ core
-    def get(self, path: str, params: dict[str, Any] | None = None, retries: int = 12) -> dict:
+    def get(self, path: str, params: dict[str, Any] | None = None, retries: int = 30) -> dict:
         """GET with self-pacing. Kalshi uses a token bucket (x-ratelimit-* headers);
         when it runs low we wait for the reset instead of burning retries on 429s."""
         url = f"{self.base_url}/{path.lstrip('/')}"
@@ -50,14 +50,14 @@ class KalshiClient:
                 if attempt == retries - 1:
                     raise
                 time.sleep(backoff)
-                backoff = min(backoff * 2, 30)
+                backoff = min(backoff * 2, 8)
                 continue
             self._note_limits(r)
             if r.status_code == 429 or r.status_code >= 500:
                 self.throttled += 1
                 retry_after = _f(r.headers.get("Retry-After")) or _f(r.headers.get("x-ratelimit-reset")) or 0
                 time.sleep(max(retry_after, backoff))
-                backoff = min(backoff * 2, 30)
+                backoff = min(backoff * 2, 8)
                 continue
             if r.status_code == 404:
                 return {}
