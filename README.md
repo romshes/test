@@ -14,6 +14,7 @@ pip install -r requirements.txt
 python -m kalshi_bt.fetch           # settled markets + hourly candles -> data/
 python -m kalshi_bt.run_backtest    # all strategies -> dashboard/data/results.json
 python -m http.server -d dashboard 8000   # open http://localhost:8000
+python dashboard/standalone/build.py      # offline single-file explorer -> dashboard/kalshi-results.html
 ```
 
 No API key is needed: only Kalshi's public `trade-api/v2` market-data endpoints are
@@ -91,6 +92,14 @@ which finds takers lose on average and low-priced contracts are overpriced.
   series (crypto, FX) are skipped because hourly candles are too coarse for them.
 
 ## Dashboard
+
+`dashboard/kalshi-results.html` is a single self-contained file (no CDN, data embedded)
+that opens offline: equity curves you can brush to a date window, a leaderboard with
+event-bootstrapped 95% intervals, a fee multiplier, period/category/side filters, fee
+and in-sample vs held-out comparisons, per-strategy drill-downs with parameter sweeps,
+a searchable trade and market log, and price calibration. Every figure recomputes in
+the browser from the trade log. Rebuild it with `python dashboard/standalone/build.py`
+after a new backtest run.
 
 `dashboard/` is a static site (ECharts from a CDN, no build step):
 
