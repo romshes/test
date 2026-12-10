@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kalshi Strategy Lab · Backtest dashboard</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23257de0'/><path d='M7 22l6-7 5 4 7-9' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>">
+  <link rel="stylesheet" href="styles.css">
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="var(--series-1)"/><path d="M7 22l6-7 5 4 7-9" stroke="#fff" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <div>
+        <h1>Kalshi Strategy Lab</h1>
+        <p id="subtitle" class="muted">Backtests of prediction-market strategies on settled Kalshi markets</p>
+      </div>
+    </div>
+    <div class="controls" role="toolbar" aria-label="Global view settings">
+      <div class="seg" role="radiogroup" aria-label="Sample period" id="period-seg">
+        <button data-v="all" class="on" role="radio" aria-checked="true">All</button>
+        <button data-v="is" role="radio" aria-checked="false" title="Older markets used for choosing parameters">In-sample</button>
+        <button data-v="oos" role="radio" aria-checked="false" title="Newest markets, held out">Out-of-sample</button>
+      </div>
+      <div class="seg" role="radiogroup" aria-label="Fees" id="fee-seg">
+        <button data-v="net" class="on" role="radio" aria-checked="true">After fees</button>
+        <button data-v="gross" role="radio" aria-checked="false">Before fees</button>
+      </div>
+      <button id="theme-btn" class="icon-btn" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+      <a id="download-btn" class="icon-btn" href="data/results.json" download title="Download raw results JSON" aria-label="Download results JSON">⤓</a>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button role="tab" data-tab="overview" class="on">Overview</button>
+    <button role="tab" data-tab="strategy">Strategy deep dive</button>
+    <button role="tab" data-tab="efficiency">Market calibration</button>
+    <button role="tab" data-tab="robustness">Robustness</button>
+    <button role="tab" data-tab="trades">Trade log</button>
+    <button role="tab" data-tab="method">Methodology</button>
+  </nav>
+
+  <main id="main">
+    <section id="empty" class="card empty" hidden>
+      <h2>No backtest results yet</h2>
+      <p>This dashboard reads <code>dashboard/data/results.json</code>. Generate it from real Kalshi data:</p>
+      <pre><code>pip install -r requirements.txt
+python -m kalshi_bt.fetch          # downloads settled markets + hourly candles
+python -m kalshi_bt.run_backtest   # writes dashboard/data/results.json
+python -m http.server -d dashboard 8000</code></pre>
+      <p class="muted">Or run the <em>Backtest pipeline</em> GitHub Action, which does all of this and publishes the dashboard.</p>
+    </section>
+
+    <!-- OVERVIEW -->
+    <section class="tab-panel on" id="tab-overview">
+      <div class="banner" id="caveat"></div>
+      <div class="kpis" id="kpis"></div>
+      <div class="card">
+        <div class="card-head">
+          <h2>Strategy comparison</h2>
+          <span class="muted small">Click a row for the deep dive. ROI = P&amp;L ÷ capital deployed; 95% CI resamples whole events.</span>
+        </div>
+        <div class="table-wrap"><table class="data" id="cmp-table"></table></div>
+      </div>
+      <div class="grid2">
+        <div class="card"><div class="card-head"><h2>Cumulative P&amp;L by strategy</h2><span class="muted small">$100 per trade · drag the slider to zoom</span></div><div class="chart tall" id="ch-equity"></div></div>
+        <div class="card"><div class="card-head"><h2>ROI with 95% confidence interval</h2><span class="muted small">Whiskers crossing 0 mean the edge is not distinguishable from luck</span></div><div class="chart tall" id="ch-roi"></div></div>
+      </div>
+      <div class="grid2">
+        <div class="card"><div class="card-head"><h2>Drawdown from peak</h2><span class="muted small">Dollars below each strategy's best cumulative P&amp;L</span></div><div class="chart" id="ch-dd"></div></div>
+        <div class="card"><div class="card-head"><h2>Fees paid vs. gross P&amp;L</h2><span class="muted small">How much of each strategy's edge Kalshi's fee takes</span></div><div class="chart" id="ch-fees"></div></div>
+      </div>
+    </section>
+
+    <!-- STRATEGY -->
+    <section class="tab-panel" id="tab-strategy">
+      <div class="filter-row">
+        <label>Strategy <select id="strat-select"></select></label>
+      </div>
+      <div class="card strat-hero" id="strat-hero"></div>
+      <div class="kpis" id="strat-kpis"></div>
+      <div class="grid2">
+        <div class="card"><div class="card-head"><h2>Equity curve</h2></div><div class="chart" id="ch-s-equity"></div></div>
+        <div class="card"><div class="card-head"><h2>Monthly P&amp;L</h2></div><div class="chart" id="ch-s-monthly"></div></div>
+      </div>
+      <div class="grid3">
+        <div class="card"><div class="card-head"><h2>Per-trade return distribution</h2></div><div class="chart" id="ch-s-hist"></div></div>
+        <div class="card"><div class="card-head"><h2>ROI by entry price</h2></div><div class="chart" id="ch-s-price"></div></div>
+        <div class="card"><div class="card-head"><h2>ROI by category</h2></div><div class="chart" id="ch-s-cat"></div></div>
+      </div>
+      <div class="grid2">
+        <div class="card"><div class="card-head"><h2>By exit type</h2></div><div class="table-wrap"><table class="data" id="s-exit"></table></div></div>
+        <div class="card"><div class="card-head"><h2>By side</h2></div><div class="table-wrap"><table class="data" id="s-side"></table></div></div>
+      </div>
+    </section>
+
+    <!-- EFFICIENCY -->
+    <section class="tab-panel" id="tab-efficiency">
+      <div class="filter-row">
+        <span class="muted">Snapshot taken</span>
+        <div class="seg" id="cal-seg" role="radiogroup" aria-label="Calibration horizon">
+          <button data-v="1h" role="radio">1 hour</button>
+          <button data-v="24h" class="on" role="radio">1 day</button>
+          <button data-v="168h" role="radio">1 week</button>
+        </div>
+        <span class="muted">before close</span>
+      </div>
+      <div class="grid2 wide-left">
+        <div class="card"><div class="card-head"><h2>Implied probability vs. how often YES won</h2><span class="muted small">Dots below the diagonal on the left and above it on the right = favourite-longshot bias</span></div><div class="chart xtall" id="ch-cal"></div></div>
+        <div class="card">
+          <div class="card-head"><h2>Mispricing by bucket</h2><span class="muted small">Actual − implied, percentage points</span></div>
+          <div class="chart xtall" id="ch-cal-gap"></div>
+        </div>
+      </div>
+      <div class="grid2">
+        <div class="card"><div class="card-head"><h2>Dataset by category</h2></div><div class="chart" id="ch-cats"></div></div>
+        <div class="card prose" id="cal-notes"></div>
+      </div>
+    </section>
+
+    <!-- ROBUSTNESS -->
+    <section class="tab-panel" id="tab-robustness">
+      <div class="filter-row">
+        <span class="muted">Show ROI for</span>
+        <div class="seg" id="sweep-seg" role="radiogroup" aria-label="Sweep sample">
+          <button data-v="is" class="on" role="radio">In-sample</button>
+          <button data-v="oos" role="radio">Out-of-sample</button>
+        </div>
+        <span class="muted small">The outlined cell is the best in-sample choice (min. 30 trades). A real edge should stay positive out-of-sample.</span>
+      </div>
+      <div class="grid3" id="sweeps"></div>
+      <div class="card"><div class="card-head"><h2>In-sample vs. out-of-sample ROI</h2><span class="muted small">Every strategy, after fees</span></div><div class="chart" id="ch-isoos"></div></div>
+    </section>
+
+    <!-- TRADES -->
+    <section class="tab-panel" id="tab-trades">
+      <div class="filter-row wrap">
+        <label>Strategy <select id="f-strat"><option value="">All</option></select></label>
+        <label>Category <select id="f-cat"><option value="">All</option></select></label>
+        <label>Side <select id="f-side"><option value="">All</option><option>yes</option><option>no</option></select></label>
+        <label>Outcome <select id="f-out"><option value="">All</option><option value="win">Winners</option><option value="loss">Losers</option></select></label>
+        <label>From <input type="date" id="f-from"></label>
+        <label>To <input type="date" id="f-to"></label>
+        <label class="grow">Search <input type="search" id="f-q" placeholder="Ticker, title, signal…"></label>
+        <button id="f-csv" class="btn">Export CSV</button>
+      </div>
+      <div class="kpis small" id="t-summary"></div>
+      <div class="card">
+        <div class="table-wrap"><table class="data trades" id="t-table"></table></div>
+        <div class="pager"><button class="btn" id="t-prev">‹ Prev</button><span id="t-page" class="muted"></span><button class="btn" id="t-next">Next ›</button></div>
+      </div>
+    </section>
+
+    <!-- METHOD -->
+    <section class="tab-panel" id="tab-method">
+      <div class="grid2">
+        <div class="card prose" id="method-assumptions"></div>
+        <div class="card prose" id="method-research"></div>
+      </div>
+      <div class="card prose" id="method-strats"></div>
+    </section>
+  </main>
+  <footer class="muted small" id="footer"></footer>
+</div>
+<div id="tooltip" role="tooltip" hidden></div>
+</body>
+</html>
