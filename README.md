@@ -42,6 +42,15 @@ You can also run the **Backtest pipeline** workflow from the Actions tab. It fet
 data, runs the tests and backtests, and publishes the dashboard to GitHub Pages
 (enable Pages with source "GitHub Actions" first).
 
+## Cross-market strategies
+
+A second family of strategies trades whole events instead of single markets:
+arbitrage across mutually exclusive legs and threshold ladders, pricing each leg off
+the event's consensus, fading the tail of events with many outcomes, and backing
+3-way favourites. Data comes from `python -m kalshi_bt.fetch_events` and the backtest
+from `python -m kalshi_bt.run_cross_market`. Results and method are in
+[docs/CROSS_MARKET.md](docs/CROSS_MARKET.md). In short, there is no reliable edge.
+
 ## Strategies
 
 | Strategy | Idea | Rule (defaults) |
