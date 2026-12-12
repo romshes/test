@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="styles.css">
   <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js" defer></script>
   <script src="app.js" defer></script>
+  <script src="mm.js" defer></script>
 </head>
 <body>
 <div class="app">
@@ -39,6 +40,7 @@
     <button role="tab" data-tab="strategy">Strategy deep dive</button>
     <button role="tab" data-tab="efficiency">Market calibration</button>
     <button role="tab" data-tab="robustness">Robustness</button>
+    <button role="tab" data-tab="mm">Spread capture lab</button>
     <button role="tab" data-tab="trades">Trade log</button>
     <button role="tab" data-tab="method">Methodology</button>
   </nav>
@@ -133,6 +135,51 @@ python -m http.server -d dashboard 8000</code></pre>
       </div>
       <div class="grid3" id="sweeps"></div>
       <div class="card"><div class="card-head"><h2>In-sample vs. out-of-sample ROI</h2><span class="muted small">Every strategy, after fees</span></div><div class="chart" id="ch-isoos"></div></div>
+    </section>
+
+    <!-- SPREAD CAPTURE LAB -->
+    <section class="tab-panel" id="tab-mm">
+      <div class="banner" id="mm-verdict">Loading the spread-capture study…</div>
+      <div class="kpis" id="mm-kpis"></div>
+      <div class="card">
+        <div class="card-head"><h2>Fill models</h2><span class="muted small">Same quotes, four ways of deciding whether they filled. After fees; 95% CI resamples whole events.</span></div>
+        <div class="table-wrap"><table class="data" id="mm-models"></table></div>
+      </div>
+      <div class="grid2">
+        <div class="card"><div class="card-head"><h2>ROI by fill model: in-sample vs. out-of-sample</h2><span class="muted small">Whiskers are 95% CIs</span></div><div class="chart tall" id="mm-ch-models"></div></div>
+        <div class="card"><div class="card-head"><h2>Cumulative P&amp;L</h2><span class="muted small">$100 per quote, after fees</span></div><div class="chart tall" id="mm-ch-equity"></div></div>
+      </div>
+      <div class="grid2">
+        <div class="card"><div class="card-head"><h2>Walk-forward by quarter</h2><span class="muted small">Each quarter trades the grid cell that did best on all earlier quarters</span></div><div class="chart" id="mm-ch-wf"></div><div class="table-wrap"><table class="data" id="mm-wf"></table></div></div>
+        <div class="card">
+          <div class="card-head"><h2>Parameter grid</h2>
+            <div class="seg" id="mm-grid-seg" role="radiogroup" aria-label="Grid sample">
+              <button data-v="is" class="on" role="radio">In-sample</button><button data-v="oos" role="radio">Out-of-sample</button>
+            </div></div>
+          <div class="chart" id="mm-ch-grid"></div>
+          <p class="muted small">Minimum spread to quote into (x) vs. how far above the entry the exit offer sits (y). Realistic fill model.</p>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Where does it work?</h2>
+          <div class="filter-row" style="margin:0">
+            <select id="mm-bd-field" aria-label="Breakdown">
+              <option value="category">Category</option><option value="spread">Spread when quoted</option>
+              <option value="hours_to_close">Time to scheduled close</option><option value="liquidity">Liquidity (prior 24h volume)</option>
+              <option value="price">Entry price</option><option value="side">Side</option><option value="quarter">Quarter</option>
+            </select>
+            <div class="seg" id="mm-bd-model" role="radiogroup" aria-label="Fill model">
+              <button data-v="base" class="on" role="radio">Realistic fills</button><button data-v="strict" role="radio">Pessimistic fills</button>
+            </div>
+          </div></div>
+        <div class="chart tall" id="mm-ch-bd"></div>
+        <div class="table-wrap"><table class="data" id="mm-bd"></table></div>
+      </div>
+      <div class="grid2">
+        <div class="card"><div class="card-head"><h2>Design variants</h2><span class="muted small">Realistic fill model</span></div><div class="table-wrap"><table class="data" id="mm-variants"></table></div></div>
+        <div class="card prose" id="mm-notes"></div>
+      </div>
+      <div class="card"><div class="card-head"><h2>Round trips</h2><span class="muted small" id="mm-log-note"></span></div><div class="table-wrap" style="max-height:480px;overflow-y:auto"><table class="data" id="mm-log"></table></div></div>
     </section>
 
     <!-- TRADES -->

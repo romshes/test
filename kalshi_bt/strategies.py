@@ -330,7 +330,8 @@ def default_strategies() -> list[Strategy]:
         SpreadCapture(
             "mm_spread", "Spread capture (passive MM)", "Market making",
             "When the YES spread is 3¢ or wider, rest a bid 1¢ above the best bid, then offer 3¢ "
-            "above the fill. Maker fees both legs. Fill model is optimistic: an upper bound.",
+            "above the fill. Maker fees both legs. Hourly-candle fill model, which is optimistic: "
+            "the Spread capture lab tab replays the real trade tape and finds it loses money.",
             {"min_spread": 0.03, "edge": 0.03, "quote_hours": 6, "stop_hours_before_close": 6}),
         AlwaysYes(
             "baseline_yes", "Baseline: always buy YES", "Baseline",

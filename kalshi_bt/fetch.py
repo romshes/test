@@ -11,7 +11,7 @@ import argparse
 import csv
 import json
 import os
-import random
+import hashlib
 import sys
 from datetime import datetime, timezone
 from typing import Any
@@ -138,6 +138,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--per-series", type=int, default=12, help="approximate cap on markets per series")
     ap.add_argument("--out", default=DATA_DIR)
     ap.add_argument("--rescan", action="store_true", help="ignore a saved market scan")
+    ap.add_argument("--also", nargs="*", default=[],
+                    help="CSV files of earlier samples (ticker column) to include as well")
     ap.add_argument("--cached-only", action="store_true",
                     help="skip markets whose candles aren't cached yet (e.g. when rate-limited)")
     args = ap.parse_args(argv)
@@ -160,6 +162,19 @@ def main(argv: list[str] | None = None) -> int:
     else:
         pool = scan(client, args, scan_path)
     markets = select(pool, args)
+    if args.also:
+        # Union with earlier samples (also chosen without regard to outcome) so their
+        # cached candles keep counting.
+        by_ticker = {m["ticker"]: m for m in pool}
+        have = {m["ticker"] for m in markets}
+        for path in args.also:
+            with open(path, newline="", encoding="utf-8") as f:
+                for row in csv.DictReader(f):
+                    m = by_ticker.get(row["ticker"])
+                    if m and m["ticker"] not in have:
+                        markets.append(m)
+                        have.add(m["ticker"])
+        print(f"{len(markets)} markets after adding earlier samples", file=sys.stderr)
     return fetch_candles(client, args, markets, cutoff)
 
 
@@ -198,6 +213,10 @@ def scan(client: KalshiClient, args, scan_path: str) -> list[dict]:
     return pool
 
 
+def _key(seed: int, *parts: str) -> str:
+    return hashlib.sha256("|".join([str(seed), *parts]).encode()).hexdigest()
+
+
 def select(pool: list[dict], args) -> list[dict]:
     """Pick markets without looking at anything that depends on the outcome.
 
@@ -206,35 +225,34 @@ def select(pool: list[dict], args) -> list[dict]:
     and within an event markets are sampled at random rather than by volume.
     Picking the most-traded markets instead skews the sample towards winners
     and upsets, because those are the markets people pile into.
+
+    Every random choice is a hash of the seed and the ticker, so samples are
+    nested: raising --per-series or --max-markets only adds markets, and
+    candles already cached for a smaller sample are reused.
     """
-    rng = random.Random(args.seed)
     events: dict[tuple[str, str], list[dict]] = {}
     for m in pool:
         events.setdefault((m["series_ticker"], m["event_ticker"]), []).append(m)
-    by_series: dict[str, list[list[dict]]] = {}
-    for (st, _), ms in sorted(events.items()):
-        if sum(x["volume"] for x in ms) >= args.min_volume:
-            ms = sorted(ms, key=lambda x: x["ticker"])
-            if len(ms) > args.per_event:
-                ms = rng.sample(ms, args.per_event)
-            by_series.setdefault(st, []).append(ms)
-    picked: list[list[dict]] = []
-    for st in sorted(by_series):
-        evs = by_series[st][:]
-        rng.shuffle(evs)
+    by_series: dict[str, list[tuple[str, list[dict]]]] = {}
+    for (st, ev), ms in events.items():
+        if sum(x["volume"] for x in ms) < args.min_volume:
+            continue
+        ms = sorted(ms, key=lambda x: _key(args.seed, x["ticker"]))[: args.per_event]
+        by_series.setdefault(st, []).append((_key(args.seed, ev), ms))
+    picked: list[tuple[str, list[dict]]] = []
+    for st, evs in by_series.items():
         n = 0
-        for ms in evs:
+        for k, ms in sorted(evs, key=lambda e: e[0]):
             if n >= args.per_series:
                 break
-            picked.append(ms)
+            picked.append((k, ms))
             n += len(ms)
-    rng.shuffle(picked)
     markets: list[dict] = []
-    for ms in picked:
+    for _, ms in sorted(picked, key=lambda e: e[0]):
         if len(markets) + len(ms) > args.max_markets:
             continue
         markets.extend(ms)
-    print(f"selected {len(markets)} markets in {len(picked)} events across "
+    print(f"selected {len(markets)} markets in {len({m['event_ticker'] for m in markets})} events across "
           f"{len({m['series_ticker'] for m in markets})} series", file=sys.stderr)
     return markets
 

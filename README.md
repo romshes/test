@@ -13,6 +13,8 @@ interactive dashboard for exploring the results.
 pip install -r requirements.txt
 python -m kalshi_bt.fetch           # settled markets + hourly candles -> data/
 python -m kalshi_bt.run_backtest    # all strategies -> dashboard/data/results.json
+python -m kalshi_bt.trades          # trade tape where spreads were quotable -> data/trades.csv
+python -m kalshi_bt.run_mm          # spread-capture study -> dashboard/data/mm_results.json
 python -m http.server -d dashboard 8000   # open http://localhost:8000
 python dashboard/standalone/build.py      # offline single-file explorer -> dashboard/kalshi-results.html
 ```
@@ -79,6 +81,33 @@ which finds takers lose on average and low-priced contracts are overpriced.
 - **Out-of-sample:** the newest 30% of markets by close time are held out. Parameter
   sweeps choose the best in-sample cell and report how it does out-of-sample.
 
+## Spread capture lab
+
+The candle-based market-making strategy above decides fills from hourly candles,
+which flatters it. `kalshi_bt/mm.py` replays Kalshi's public **trade tape** instead:
+
+- At each hourly candle with a spread of at least 3¢ (book between 5¢ and 95¢, until
+  6h before the scheduled end), rest a bid 1¢ above the best bid on the YES book and
+  on the NO book, for 6 hours. Offer whatever fills 3¢ higher for up to 48 hours;
+  leftovers go to settlement.
+- A print *through* our price fills us in full up to its size; a print *at* our price
+  fills only a share of it (we may not be first in the queue). Three fill models:
+  optimistic (every print at or through our price, no latency), realistic (half the
+  size printed at our price, 60s latency) and pessimistic (only takers on our side,
+  strictly through our price, 5 min latency).
+- Maker fees per series, partial fills, and markouts (the mid 1h and 24h after a fill)
+  to measure adverse selection directly.
+- Robustness: a 16-cell grid of minimum spread × exit edge, a walk-forward test that
+  each quarter trades the cell that did best on all earlier quarters, design variants
+  (YES only, flatten after 24h, mid-priced books only, quote until 1h before close),
+  and breakdowns by category, spread, time to close, prior-24h volume, price and side,
+  in- and out-of-sample.
+
+`kalshi_bt.trades` only downloads the tape for stretches where the spread was wide
+enough to quote (each such candle plus 56 hours), because busy markets print hundreds
+of thousands of trades and Kalshi's rate limit is tight. Orders are only placed where
+the tape covers their whole life.
+
 ## Limitations
 
 - Hourly candles hide intra-hour moves; real fills can be worse, and order size is
@@ -110,6 +139,8 @@ after a new backtest run.
 - **Market calibration:** implied probability vs. realised frequency at 1h / 1d / 1w
   before close, with Wilson intervals: the favourite-longshot bias, measured directly.
 - **Robustness:** parameter-sweep heatmaps (in-sample vs out-of-sample) and IS vs OOS ROI.
+- **Spread capture lab:** the trade-tape market-making study: fill models, walk-forward,
+  parameter grid, breakdowns, variants and a round-trip log.
 - **Trade log:** filter by strategy, category, side, outcome, date and text, sort,
   page and export to CSV.
 - **Methodology:** assumptions, fee model and research notes.
@@ -121,6 +152,7 @@ and there is a dark mode.
 
 ```
 kalshi_bt/   client.py  fetch.py  fees.py  strategies.py  engine.py  run_backtest.py
-dashboard/   index.html  app.js  styles.css  data/results.json
+             trades.py  mm.py  run_mm.py   (trade tape + spread-capture study)
+dashboard/   index.html  app.js  mm.js  styles.css  data/results.json  data/mm_results.json
 tests/       unit tests (synthetic data is used only in tests)
 ```
